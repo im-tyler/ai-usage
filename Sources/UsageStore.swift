@@ -32,7 +32,7 @@ final class ProviderStore: ObservableObject {
     @Published private(set) var launchAtLogin: Bool
 
     private var config: AppConfig
-    private var apiKey: String?
+    private var apiKeys: [ProviderID: String] = [:]
     private var timerTask: Task<Void, Never>?
 
     init() {
@@ -43,16 +43,22 @@ final class ProviderStore: ObservableObject {
 
         // Z.ai key: stored config first, then common local sources.
         if let stored = config.apiKey, ConfigStore.isPlausibleKey(stored) {
-            self.apiKey = ConfigStore.cleanKey(stored)
+            apiKeys[.zai] = ConfigStore.cleanKey(stored)
         } else if let detected = ConfigStore.detectKey() {
-            self.apiKey = detected
+            apiKeys[.zai] = detected
             config.apiKey = detected
+        }
+
+        for id in ProviderID.keyedProviders where id != .zai {
+            if let stored = config.apiKeys?[id.rawValue], ConfigStore.isPlausibleKey(stored) {
+                apiKeys[id] = ConfigStore.cleanKey(stored)
+            }
         }
 
         var availability: [ProviderID: Bool] = [:]
         for id in ProviderID.allCases {
-            availability[id] = id == .zai
-                ? (self.apiKey != nil)
+            availability[id] = id.usesAPIKey
+                ? (apiKeys[id] != nil)
                 : ProviderAvailability.hasCredentials(id)
         }
 
@@ -108,7 +114,7 @@ final class ProviderStore: ObservableObject {
         for state in states where state.isEnabled {
             guard let snapshot = state.snapshot,
                   let window = snapshot.windows
-                    .filter({ !$0.disabled })
+                    .filter({ !$0.disabled && !$0.isBalance })
                     .max(by: { $0.percent < $1.percent }) else { continue }
             if let current = result, current.1.percent >= window.percent { continue }
             result = (state, window)
@@ -121,7 +127,11 @@ final class ProviderStore: ObservableObject {
     }
 
     var hasZaiKey: Bool {
-        apiKey != nil
+        hasKey(for: .zai)
+    }
+
+    func hasKey(for id: ProviderID) -> Bool {
+        apiKeys[id] != nil
     }
 
     var enabledProviderCount: Int {
@@ -147,12 +157,12 @@ final class ProviderStore: ObservableObject {
             states[index].isLoading = true
         }
 
-        let key = apiKey
+        let keys = apiKeys
         await withTaskGroup(of: (ProviderID, Result<ProviderSnapshot, Error>).self) { group in
             for id in ids {
                 group.addTask {
                     do {
-                        let snapshot = try await ProviderFetcher.fetch(id, zaiKey: key)
+                        let snapshot = try await ProviderFetcher.fetch(id, keys: keys)
                         return (id, .success(snapshot))
                     } catch {
                         return (id, .failure(error))
@@ -187,9 +197,9 @@ final class ProviderStore: ObservableObject {
               !states[index].isLoading else { return }
 
         states[index].isLoading = true
-        let key = apiKey
+        let keys = apiKeys
         do {
-            let snapshot = try await ProviderFetcher.fetch(id, zaiKey: key)
+            let snapshot = try await ProviderFetcher.fetch(id, keys: keys)
             if let index = states.firstIndex(where: { $0.id == id }) {
                 states[index].snapshot = snapshot
                 states[index].error = nil
@@ -205,68 +215,80 @@ final class ProviderStore: ObservableObject {
         }
     }
 
-    // MARK: - Z.ai key
+    // MARK: - API keys
 
-    func saveZaiKey(_ raw: String) async -> String? {
+    func saveKey(_ raw: String, for id: ProviderID) async -> String? {
+        guard id.usesAPIKey else {
+            return "\(id.displayName) doesn't use an API key."
+        }
+
         let key = ConfigStore.cleanKey(raw)
         guard ConfigStore.isPlausibleKey(key) else {
             return "That doesn't look like a valid API key."
         }
 
-        let response: ZaiQuotaResponse
+        let snapshot: ProviderSnapshot
         do {
-            response = try await ZaiUsageAPI.fetch(apiKey: key)
-        } catch let error as UsageError {
-            return error.errorDescription
+            snapshot = try await ProviderFetcher.fetch(id, keys: [id: key])
         } catch {
             return error.localizedDescription
         }
 
-        do {
-            let zai = try ZaiUsageAPI.makeSnapshot(from: response)
-            apiKey = key
+        apiKeys[id] = key
+        if id == .zai {
             config.apiKey = key
-            var enabled = config.providerEnabled ?? [:]
-            enabled[ProviderID.zai.rawValue] = true
-            config.providerEnabled = enabled
-            ConfigStore.save(config)
-
-            if let index = states.firstIndex(where: { $0.id == .zai }) {
-                states[index].snapshot = ProviderSnapshot(
-                    id: .zai,
-                    plan: zai.planLabel,
-                    windows: zai.windows,
-                    fetchedAt: zai.fetchedAt
-                )
-                states[index].error = nil
-                states[index].isAvailable = true
-                states[index].isEnabled = true
-                states[index].isLoading = false
-            }
-            lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
-            return nil
-        } catch let error as UsageError {
-            return error.errorDescription
-        } catch {
-            return error.localizedDescription
+        } else {
+            var stored = config.apiKeys ?? [:]
+            stored[id.rawValue] = key
+            config.apiKeys = stored
         }
-    }
 
-    func removeZaiKey() {
-        apiKey = nil
-        config.apiKey = nil
         var enabled = config.providerEnabled ?? [:]
-        enabled[ProviderID.zai.rawValue] = false
+        enabled[id.rawValue] = true
         config.providerEnabled = enabled
         ConfigStore.save(config)
 
-        if let index = states.firstIndex(where: { $0.id == .zai }) {
+        if let index = states.firstIndex(where: { $0.id == id }) {
+            states[index].snapshot = snapshot
+            states[index].error = nil
+            states[index].isAvailable = true
+            states[index].isEnabled = true
+            states[index].isLoading = false
+        }
+        lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
+        return nil
+    }
+
+    func removeKey(for id: ProviderID) {
+        apiKeys[id] = nil
+        if id == .zai {
+            config.apiKey = nil
+        } else {
+            var stored = config.apiKeys ?? [:]
+            stored[id.rawValue] = nil
+            config.apiKeys = stored
+        }
+
+        var enabled = config.providerEnabled ?? [:]
+        enabled[id.rawValue] = false
+        config.providerEnabled = enabled
+        ConfigStore.save(config)
+
+        if let index = states.firstIndex(where: { $0.id == id }) {
             states[index].snapshot = nil
             states[index].error = nil
             states[index].isAvailable = false
             states[index].isEnabled = false
         }
         lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
+    }
+
+    func saveZaiKey(_ raw: String) async -> String? {
+        await saveKey(raw, for: .zai)
+    }
+
+    func removeZaiKey() {
+        removeKey(for: .zai)
     }
 
     // MARK: - Preferences

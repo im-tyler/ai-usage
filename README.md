@@ -16,6 +16,8 @@ already pay for. Each provider is optional; turn on only the ones you use.
 | Antigravity | `agy usage --json` | Sign in with the `agy` CLI |
 | Z.ai Coding Plan | Usage API with an API key | Paste a key in Settings |
 | Grok Build | `~/.grok/auth.json` | `grok login` |
+| OpenCode Go | Go usage API with a personal API key | Paste an `oc_sk_...` key in Settings |
+| Fylun | Credits balance API with an API key | Paste a `fyl_...` key in Settings |
 
 Providers whose CLI login is missing are left off until you connect them.
 
@@ -31,14 +33,19 @@ The app is built locally and installed to `/Applications/AI Usage.app`
 the menu bar.
 
 On first launch, any provider already signed in on the Mac is detected and
-enabled automatically. For Z.ai, paste an API key:
+enabled automatically. For Z.ai, OpenCode Go, and Fylun, paste an API key:
 
 1. Open the menu bar item.
-2. Click **Get an API key** (or go to
-   [z.ai/manage-apikey/apikey-list](https://z.ai/manage-apikey/apikey-list)).
+2. Click the gear, then **Get a key** next to the provider (or use the links
+   below).
 3. Paste the key into the app and hit **Save & check**.
 
-The key is written to
+- Z.ai: [z.ai/manage-apikey/apikey-list](https://z.ai/manage-apikey/apikey-list)
+- OpenCode Go: [opencode.ai/console](https://opencode.ai/console) → Account →
+  Personal API keys
+- Fylun: [fylun.ai/settings](https://fylun.ai/settings) → API keys
+
+Keys are written to
 `~/Library/Application Support/ZaiUsage/config.json` with `0600` permissions,
 alongside the per-provider on/off choices.
 
@@ -60,6 +67,10 @@ Each provider talks to the same endpoint its own CLI uses:
   window, and `TIME_LIMIT` the monthly tool calls.
 - **Grok Build**: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
   with the token from `~/.grok/auth.json`.
+- **OpenCode Go**: `GET https://opencode.ai/inference/go/v1/usage` with a
+  personal API key. Renders the rolling 5-hour, weekly, and monthly meters.
+- **Fylun**: `GET https://fylun.ai/api/v1/credits/balance` with an API key.
+  Shows the monthly allowance consumed and the remaining wallet balance.
 
 These are undocumented endpoints, so they can change without notice; when one
 does, the app shows the error for that provider instead of crashing.

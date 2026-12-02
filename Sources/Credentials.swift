@@ -339,6 +339,8 @@ enum ProviderAvailability {
             return LocalPaths.agyBinary() != nil
         case .grok:
             return LocalPaths.fileExists(LocalPaths.grokAuthURL)
+        case .opencode, .fylun:
+            return false
         }
     }
 }

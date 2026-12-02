@@ -1,13 +1,15 @@
 import Foundation
 
 enum ProviderFetcher {
-    static func fetch(_ id: ProviderID, zaiKey: String?) async throws -> ProviderSnapshot {
+    static func fetch(_ id: ProviderID, keys: [ProviderID: String]) async throws -> ProviderSnapshot {
         switch id {
-        case .zai: return try await fetchZai(apiKey: zaiKey)
+        case .zai: return try await fetchZai(apiKey: keys[.zai])
         case .claude: return try await fetchClaude()
         case .codex: return try await fetchCodex()
         case .antigravity: return try await fetchAntigravity()
         case .grok: return try await fetchGrok()
+        case .opencode: return try await fetchOpenCode(apiKey: keys[.opencode])
+        case .fylun: return try await fetchFylun(apiKey: keys[.fylun])
         }
     }
 
@@ -24,6 +26,172 @@ enum ProviderFetcher {
             plan: zai.planLabel,
             windows: zai.windows,
             fetchedAt: zai.fetchedAt
+        )
+    }
+
+    // MARK: - OpenCode Go
+
+    private static func fetchOpenCode(apiKey: String?) async throws -> ProviderSnapshot {
+        guard let apiKey, !apiKey.isEmpty else {
+            throw ProviderError.notConfigured("Add an OpenCode Go API key in Settings.")
+        }
+
+        var request = URLRequest(url: URL(string: "https://opencode.ai/inference/go/v1/usage")!)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw ProviderError.network("Couldn't reach OpenCode. Check your connection.")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.network("OpenCode returned no response.")
+        }
+        switch http.statusCode {
+        case 200...299:
+            break
+        case 401, 403:
+            throw ProviderError.auth(
+                "OpenCode Go rejected the API key. Create a new personal key in the OpenCode Console."
+            )
+        case 429:
+            throw ProviderError.rateLimited("OpenCode usage is rate-limited. Try again in a few minutes.")
+        default:
+            throw ProviderError.http(http.statusCode, nil)
+        }
+
+        guard let root = JSON.object(data),
+              let usage = JSON.dictionary(root["usage"]) else {
+            throw ProviderError.decoding("Couldn't read OpenCode's usage response.")
+        }
+
+        let meters: [(key: String, kind: UsageWindow.Kind, title: String)] = [
+            ("rolling", .session, "5-hour window"),
+            ("weekly", .weekly, "Weekly window"),
+            ("monthly", .monthly, "Monthly window"),
+        ]
+
+        var windows: [UsageWindow] = []
+        for meter in meters {
+            guard let values = JSON.dictionary(usage[meter.key]),
+                  let percent = JSON.number(values["percent"]) else { continue }
+            let status = (JSON.string(values["status"]) ?? "").lowercased()
+            let reset = QuotaFormat.isoDate(values["resetsAt"])
+            windows.append(
+                UsageWindow(
+                    id: "opencode-\(meter.key)",
+                    kind: meter.kind,
+                    title: meter.title,
+                    detail: status == "rate-limited" ? "Rate limited · OpenCode Go" : "OpenCode Go limit",
+                    percent: percent,
+                    resetLabel: reset.flatMap { QuotaFormat.countdown(to: $0) }
+                )
+            )
+        }
+
+        guard !windows.isEmpty else {
+            throw ProviderError.decoding("OpenCode didn't report any usage windows.")
+        }
+
+        let plan = QuotaFormat.planLabel(JSON.string(root["plan"]))
+            ?? QuotaFormat.planLabel(JSON.string(JSON.dictionary(root["subscription"])?["plan"]))
+
+        return ProviderSnapshot(
+            id: .opencode,
+            plan: plan,
+            windows: windows,
+            fetchedAt: Date()
+        )
+    }
+
+    // MARK: - Fylun
+
+    private static func fetchFylun(apiKey: String?) async throws -> ProviderSnapshot {
+        guard let apiKey, !apiKey.isEmpty else {
+            throw ProviderError.notConfigured("Add a Fylun API key in Settings.")
+        }
+
+        var request = URLRequest(url: URL(string: "https://fylun.ai/api/v1/credits/balance")!)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw ProviderError.network("Couldn't reach Fylun. Check your connection.")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.network("Fylun returned no response.")
+        }
+        switch http.statusCode {
+        case 200...299:
+            break
+        case 401, 403:
+            throw ProviderError.auth(
+                "Fylun rejected the API key. Create a new key in Fylun Settings."
+            )
+        case 429:
+            throw ProviderError.rateLimited("Fylun usage is rate-limited. Try again in a few minutes.")
+        default:
+            throw ProviderError.http(http.statusCode, nil)
+        }
+
+        guard let root = JSON.object(data),
+              let balanceCents = JSON.number(root["balanceCents"]) else {
+            throw ProviderError.decoding("Couldn't read Fylun's balance response.")
+        }
+
+        let subscription = JSON.dictionary(root["subscription"])
+        let allowanceCents = JSON.number(subscription?["monthlyCreditAllowanceCents"]) ?? 0
+        let consumedCents = JSON.number(root["consumedThisPeriodCents"]) ?? 0
+
+        var windows: [UsageWindow] = []
+        if allowanceCents > 0 {
+            let percent = consumedCents / allowanceCents * 100
+            let reset = QuotaFormat.isoDate(subscription?["currentPeriodEnd"])
+                ?? QuotaFormat.isoDate(subscription?["renewsAt"])
+                ?? QuotaFormat.isoDate(subscription?["periodEnd"])
+            windows.append(
+                UsageWindow(
+                    id: "fylun-monthly",
+                    kind: .monthly,
+                    title: "Monthly allowance",
+                    detail: "\(QuotaFormat.dollars(cents: consumedCents)) of \(QuotaFormat.dollars(cents: allowanceCents)) used",
+                    percent: percent,
+                    resetLabel: reset.flatMap { QuotaFormat.countdown(to: $0) }
+                )
+            )
+        }
+
+        windows.append(
+            UsageWindow(
+                id: "fylun-balance",
+                title: "Wallet balance",
+                detail: "\(QuotaFormat.dollars(cents: balanceCents)) left",
+                percent: 0,
+                isBalance: true
+            )
+        )
+
+        let plan = QuotaFormat.planLabel(JSON.string(subscription?["planName"]))
+            ?? QuotaFormat.planLabel(JSON.string(JSON.dictionary(subscription?["plan"])?["name"]))
+
+        return ProviderSnapshot(
+            id: .fylun,
+            plan: plan,
+            windows: windows,
+            fetchedAt: Date()
         )
     }
 

@@ -32,7 +32,7 @@ struct MenuBarLabel: View {
 
     private var helpText: String {
         let summaries = store.visibleStates.compactMap { state -> String? in
-            guard let snapshot = state.snapshot, !snapshot.windows.isEmpty else { return nil }
+            guard let snapshot = state.snapshot, snapshot.hasQuotaWindows else { return nil }
             return "\(state.id.displayName): \(Int(snapshot.maxPercent.rounded()))%"
         }
         return summaries.isEmpty ? "AI usage" : summaries.joined(separator: " | ")
@@ -120,7 +120,11 @@ struct MenuContent: View {
                 }
             }
             .padding(.vertical, 1)
+            // Give the scroller its own gutter at the window edge so it
+            // doesn't sit on top of the provider cards.
+            .padding(.trailing, 14)
         }
+        .padding(.trailing, -10)
         .frame(height: listHeight)
     }
 
@@ -222,37 +226,51 @@ struct QuotaRow: View {
     let window: UsageWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(window.title)
-                    .font(.system(size: 10.5, weight: .medium))
-                Spacer()
-                Text("\(Int(window.percent.rounded()))%")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(tint)
-            }
-
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                    Capsule()
-                        .fill(tint.gradient)
-                        .frame(width: max(4, geometry.size.width * window.percent / 100))
-                }
-            }
-            .frame(height: 6)
-
-            HStack(alignment: .firstTextBaseline) {
-                Text(window.detail)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let reset = window.resetLabel {
-                    Text(reset)
-                        .font(.system(size: 9))
+        Group {
+            if window.isBalance {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(window.title)
+                        .font(.system(size: 10.5, weight: .medium))
+                    Spacer()
+                    Text(window.detail)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(window.title)
+                            .font(.system(size: 10.5, weight: .medium))
+                        Spacer()
+                        Text("\(Int(window.percent.rounded()))%")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                    }
+
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(tint.gradient)
+                                .frame(width: max(4, geometry.size.width * window.percent / 100))
+                        }
+                    }
+                    .frame(height: 6)
+
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(window.detail)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let reset = window.resetLabel {
+                            Text(reset)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
         }
@@ -288,13 +306,13 @@ struct OnboardingView: View {
                 Button("Manage", action: onOpenSettings)
                     .font(.system(size: 9.5))
             }
-            Text("Claude Code, Codex, Antigravity and Grok Build are detected automatically from their CLI logins.")
+            Text("Claude Code, Codex, Antigravity and Grok Build are detected automatically from their CLI logins. Z.ai, OpenCode Go and Fylun keys can be added in Settings.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 5) {
-                ForEach(ProviderID.allCases.filter { $0 != .zai }) { id in
+                ForEach(ProviderID.allCases.filter { !$0.usesAPIKey }) { id in
                     HStack(spacing: 6) {
                         Image(systemName: id.symbol)
                             .font(.system(size: 9.5))
@@ -366,10 +384,6 @@ struct SettingsView: View {
     @ObservedObject var store: ProviderStore
     let onClose: () -> Void
 
-    @State private var key = ""
-    @State private var keyError: String?
-    @State private var keySaved = false
-    @State private var isSavingKey = false
     @State private var loginError: String?
 
     var body: some View {
@@ -393,38 +407,12 @@ struct SettingsView: View {
 
                 Divider()
 
-                Text(store.hasZaiKey ? "Replace Z.ai API key" : "Z.ai API key")
-                    .font(.system(size: 10.5, weight: .medium))
-                SecureField(store.hasZaiKey ? "Paste a new key" : "Paste your Z.ai API key", text: $key)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(saveKey)
+                Text("API keys")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
 
-                if let keyError {
-                    Text(keyError)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if keySaved {
-                    Text("Key verified.")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.green)
-                }
-
-                HStack {
-                    if store.hasZaiKey {
-                        Button("Remove key") {
-                            store.removeZaiKey()
-                            key = ""
-                            keyError = nil
-                            keySaved = false
-                        }
-                        .font(.system(size: 9.5))
-                    }
-                    Spacer()
-                    Button(isSavingKey ? "Checking..." : "Save & check") {
-                        saveKey()
-                    }
-                    .disabled(isSavingKey || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ForEach(ProviderID.keyedProviders) { id in
+                    APIKeyEditor(store: store, id: id)
                 }
 
                 Divider()
@@ -492,8 +480,8 @@ struct SettingsView: View {
     }
 
     private func statusText(for id: ProviderID, state: ProviderState?) -> String {
-        if id == .zai {
-            return store.hasZaiKey ? "API key saved" : "Needs an API key"
+        if id.usesAPIKey {
+            return store.hasKey(for: id) ? "API key saved" : "Needs an API key"
         }
         if state?.isAvailable == true {
             if let plan = state?.snapshot?.plan { return "Detected · \(plan)" }
@@ -501,20 +489,88 @@ struct SettingsView: View {
         }
         return "Not detected · \(id.signInHint)"
     }
+}
 
-    private func saveKey() {
-        guard !isSavingKey else { return }
-        isSavingKey = true
-        keyError = nil
-        keySaved = false
+// MARK: - API key editor
+
+struct APIKeyEditor: View {
+    @ObservedObject var store: ProviderStore
+    let id: ProviderID
+
+    @State private var key = ""
+    @State private var error: String?
+    @State private var saved = false
+    @State private var isSaving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(store.hasKey(for: id) ? "Replace \(id.displayName) key" : "\(id.displayName) key")
+                    .font(.system(size: 10.5, weight: .medium))
+                Spacer()
+                if let url = id.apiKeyURL {
+                    Link("Get a key", destination: url)
+                        .font(.system(size: 9))
+                }
+            }
+
+            SecureField(placeholder, text: $key)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+
+            if let error {
+                Text(error)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if saved {
+                Text("Key verified.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.green)
+            }
+
+            HStack {
+                if store.hasKey(for: id) {
+                    Button("Remove") {
+                        store.removeKey(for: id)
+                        key = ""
+                        error = nil
+                        saved = false
+                    }
+                    .font(.system(size: 9.5))
+                }
+                Spacer()
+                Button(isSaving ? "Checking..." : "Save & check") {
+                    save()
+                }
+                .font(.system(size: 9.5))
+                .disabled(isSaving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var placeholder: String {
+        switch id {
+        case .zai: return "Paste your Z.ai API key"
+        case .opencode: return "Paste your OpenCode oc_sk_... key"
+        case .fylun: return "Paste your Fylun fyl_... key"
+        case .claude, .codex, .antigravity, .grok: return "Paste an API key"
+        }
+    }
+
+    private func save() {
+        guard !isSaving else { return }
+        isSaving = true
+        error = nil
+        saved = false
         Task {
-            let failure = await store.saveZaiKey(key)
-            isSavingKey = false
+            let failure = await store.saveKey(key, for: id)
+            isSaving = false
             if let failure {
-                keyError = failure
+                error = failure
             } else {
                 key = ""
-                keySaved = true
+                saved = true
             }
         }
     }

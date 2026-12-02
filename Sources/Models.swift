@@ -8,6 +8,8 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
     case antigravity
     case zai
     case grok
+    case opencode
+    case fylun
 
     var id: String { rawValue }
 
@@ -18,6 +20,8 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "Antigravity"
         case .zai: return "Z.ai Coding Plan"
         case .grok: return "Grok Build"
+        case .opencode: return "OpenCode Go"
+        case .fylun: return "Fylun"
         }
     }
 
@@ -29,6 +33,8 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "Ag"
         case .zai: return "Z"
         case .grok: return "Gk"
+        case .opencode: return "Oc"
+        case .fylun: return "Fy"
         }
     }
 
@@ -39,6 +45,8 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "paperplane"
         case .zai: return "sparkles"
         case .grok: return "bolt"
+        case .opencode: return "terminal"
+        case .fylun: return "creditcard"
         }
     }
 
@@ -49,6 +57,8 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return 2
         case .zai: return 3
         case .grok: return 4
+        case .opencode: return 5
+        case .fylun: return 6
         }
     }
 
@@ -59,6 +69,33 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "Sign in with the agy CLI."
         case .zai: return "Add an API key below."
         case .grok: return "Run grok login."
+        case .opencode: return "Add a personal API key."
+        case .fylun: return "Add a Fylun API key."
+        }
+    }
+
+    /// Providers that need a key pasted into Settings rather than a CLI login.
+    var usesAPIKey: Bool {
+        switch self {
+        case .zai, .opencode, .fylun: return true
+        case .claude, .codex, .antigravity, .grok: return false
+        }
+    }
+
+    static var keyedProviders: [ProviderID] {
+        allCases.filter(\.usesAPIKey)
+    }
+
+    var apiKeyURL: URL? {
+        switch self {
+        case .zai:
+            return URL(string: "https://z.ai/manage-apikey/apikey-list")
+        case .opencode:
+            return URL(string: "https://opencode.ai/console")
+        case .fylun:
+            return URL(string: "https://fylun.ai/settings")
+        case .claude, .codex, .antigravity, .grok:
+            return nil
         }
     }
 
@@ -68,6 +105,10 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
             return URL(string: "https://claude.ai/settings/usage")
         case .zai:
             return URL(string: "https://z.ai/manage-apikey/coding-plan/personal/usage")
+        case .opencode:
+            return URL(string: "https://opencode.ai/console")
+        case .fylun:
+            return URL(string: "https://fylun.ai/settings")
         case .codex, .antigravity, .grok:
             return nil
         }
@@ -91,6 +132,9 @@ struct UsageWindow: Identifiable {
     let percent: Double
     let resetLabel: String?
     let disabled: Bool
+    /// A wallet balance is useful to show but isn't a quota, so it gets no bar
+    /// and never wins the "most constrained" menu bar badge.
+    let isBalance: Bool
 
     init(
         id: String,
@@ -99,7 +143,8 @@ struct UsageWindow: Identifiable {
         detail: String,
         percent: Double,
         resetLabel: String? = nil,
-        disabled: Bool = false
+        disabled: Bool = false,
+        isBalance: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -108,6 +153,7 @@ struct UsageWindow: Identifiable {
         self.percent = min(100, max(0, percent))
         self.resetLabel = resetLabel
         self.disabled = disabled
+        self.isBalance = isBalance
     }
 }
 
@@ -120,13 +166,17 @@ struct ProviderSnapshot: Identifiable {
     var name: String { id.displayName }
 
     var maxPercent: Double {
-        windows.filter { !$0.disabled }.map(\.percent).max() ?? 0
+        windows.filter { !$0.disabled && !$0.isBalance }.map(\.percent).max() ?? 0
+    }
+
+    var hasQuotaWindows: Bool {
+        windows.contains { !$0.disabled && !$0.isBalance }
     }
 
     /// The window worth showing at a glance: the 5-hour window when there is
     /// one, otherwise whichever window is closest to its limit.
     var primaryWindow: UsageWindow? {
-        let usable = windows.filter { !$0.disabled }
+        let usable = windows.filter { !$0.disabled && !$0.isBalance }
         return usable.first(where: { $0.kind == .session })
             ?? usable.max(by: { $0.percent < $1.percent })
     }
@@ -162,6 +212,10 @@ enum QuotaFormat {
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 0
         return formatter.string(from: NSNumber(value: value)) ?? String(Int(value))
+    }
+
+    static func dollars(cents: Double) -> String {
+        String(format: "$%.2f", max(0, cents) / 100)
     }
 
     static func countdown(to date: Date) -> String? {

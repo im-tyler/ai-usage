@@ -2,6 +2,7 @@ import Foundation
 
 struct AppConfig: Codable {
     var apiKey: String?
+    var apiKeys: [String: String]?
     var refreshMinutes: Int?
     var providerEnabled: [String: Bool]?
 }
