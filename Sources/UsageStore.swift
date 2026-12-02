@@ -15,18 +15,24 @@ enum LoginItem {
     }
 }
 
+struct ProviderState: Identifiable {
+    let id: ProviderID
+    var snapshot: ProviderSnapshot?
+    var error: String?
+    var isLoading: Bool
+    var isAvailable: Bool
+    var isEnabled: Bool
+}
+
 @MainActor
-final class UsageStore: ObservableObject {
-    @Published private(set) var snapshot: UsageSnapshot?
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var isLoading = false
-    @Published private(set) var hasKey = false
+final class ProviderStore: ObservableObject {
+    @Published private(set) var states: [ProviderState]
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var refreshMinutes: Int
     @Published private(set) var launchAtLogin: Bool
 
-    private var apiKey: String?
     private var config: AppConfig
+    private var apiKey: String?
     private var timerTask: Task<Void, Never>?
 
     init() {
@@ -35,18 +41,41 @@ final class UsageStore: ObservableObject {
         self.refreshMinutes = min(120, max(1, config.refreshMinutes ?? 5))
         self.launchAtLogin = LoginItem.isEnabled
 
+        // Z.ai key: stored config first, then common local sources.
         if let stored = config.apiKey, ConfigStore.isPlausibleKey(stored) {
             self.apiKey = ConfigStore.cleanKey(stored)
-            self.hasKey = true
         } else if let detected = ConfigStore.detectKey() {
             self.apiKey = detected
-            self.hasKey = true
             config.apiKey = detected
-            ConfigStore.save(config)
-            self.config = config
         }
 
-        if hasKey {
+        var availability: [ProviderID: Bool] = [:]
+        for id in ProviderID.allCases {
+            availability[id] = id == .zai
+                ? (self.apiKey != nil)
+                : ProviderAvailability.hasCredentials(id)
+        }
+
+        var enabled = config.providerEnabled ?? [:]
+        for id in ProviderID.allCases where enabled[id.rawValue] == nil {
+            enabled[id.rawValue] = availability[id] ?? false
+        }
+        config.providerEnabled = enabled
+
+        self.states = ProviderID.allCases.map { id in
+            ProviderState(
+                id: id,
+                snapshot: nil,
+                error: nil,
+                isLoading: false,
+                isAvailable: availability[id] ?? false,
+                isEnabled: enabled[id.rawValue] ?? false
+            )
+        }
+        ConfigStore.save(config)
+        self.config = config
+
+        if states.contains(where: \.isEnabled) {
             Task { await refresh() }
         }
         scheduleTimer()
@@ -56,47 +85,132 @@ final class UsageStore: ObservableObject {
         timerTask?.cancel()
     }
 
+    // MARK: - Computed
+
+    var visibleStates: [ProviderState] {
+        states
+            .filter { $0.isEnabled && ($0.isAvailable || $0.snapshot != nil || $0.error != nil) }
+            .sorted { lhs, rhs in
+                let left = lhs.snapshot?.maxPercent ?? -1
+                let right = rhs.snapshot?.maxPercent ?? -1
+                if left == right { return lhs.id.order < rhs.id.order }
+                return left > right
+            }
+    }
+
+    var worst: (provider: ProviderState, window: UsageWindow)? {
+        var result: (ProviderState, UsageWindow)?
+        for state in states where state.isEnabled {
+            guard let snapshot = state.snapshot,
+                  let window = snapshot.windows
+                    .filter({ !$0.disabled })
+                    .max(by: { $0.percent < $1.percent }) else { continue }
+            if let current = result, current.1.percent >= window.percent { continue }
+            result = (state, window)
+        }
+        return result
+    }
+
+    var isLoadingAny: Bool {
+        states.contains { $0.isLoading }
+    }
+
+    var hasZaiKey: Bool {
+        apiKey != nil
+    }
+
+    var enabledProviderCount: Int {
+        states.filter { $0.isEnabled && ($0.isAvailable || $0.snapshot != nil) }.count
+    }
+
+    func state(for id: ProviderID) -> ProviderState? {
+        states.first { $0.id == id }
+    }
+
+    // MARK: - Refresh
+
     func refreshIfStale() async {
-        guard hasKey else { return }
         if let lastUpdated, Date().timeIntervalSince(lastUpdated) < 30 { return }
         await refresh()
     }
 
     func refresh() async {
-        guard let apiKey, !apiKey.isEmpty else {
-            hasKey = false
-            return
-        }
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
+        let ids = states.filter(\.isEnabled).map(\.id)
+        guard !ids.isEmpty, !isLoadingAny else { return }
 
+        for index in states.indices where ids.contains(states[index].id) {
+            states[index].isLoading = true
+        }
+
+        let key = apiKey
+        await withTaskGroup(of: (ProviderID, Result<ProviderSnapshot, Error>).self) { group in
+            for id in ids {
+                group.addTask {
+                    do {
+                        let snapshot = try await ProviderFetcher.fetch(id, zaiKey: key)
+                        return (id, .success(snapshot))
+                    } catch {
+                        return (id, .failure(error))
+                    }
+                }
+            }
+
+            for await (id, result) in group {
+                guard let index = states.firstIndex(where: { $0.id == id }) else { continue }
+                states[index].isLoading = false
+                switch result {
+                case .success(let snapshot):
+                    states[index].snapshot = snapshot
+                    states[index].error = nil
+                    states[index].isAvailable = true
+                case .failure(let error):
+                    states[index].error = error.localizedDescription
+                    if let providerError = error as? ProviderError,
+                       case .notConfigured = providerError {
+                        states[index].isAvailable = false
+                    }
+                }
+            }
+        }
+
+        lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
+    }
+
+    func refresh(provider id: ProviderID) async {
+        guard let index = states.firstIndex(where: { $0.id == id }),
+              states[index].isEnabled,
+              !states[index].isLoading else { return }
+
+        states[index].isLoading = true
+        let key = apiKey
         do {
-            let response = try await UsageClient.fetch(apiKey: apiKey)
-            let snapshot = try UsageClient.makeSnapshot(from: response)
-            self.snapshot = snapshot
-            self.lastUpdated = snapshot.fetchedAt
-            self.errorMessage = nil
-        } catch is CancellationError {
-            // The window closed or the app is quitting; nothing to report.
-        } catch let error as UsageError {
-            self.errorMessage = error.errorDescription
+            let snapshot = try await ProviderFetcher.fetch(id, zaiKey: key)
+            if let index = states.firstIndex(where: { $0.id == id }) {
+                states[index].snapshot = snapshot
+                states[index].error = nil
+                states[index].isAvailable = true
+                states[index].isLoading = false
+            }
+            lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
         } catch {
-            self.errorMessage = error.localizedDescription
+            if let index = states.firstIndex(where: { $0.id == id }) {
+                states[index].error = error.localizedDescription
+                states[index].isLoading = false
+            }
         }
     }
 
-    /// Validates the key against Z.ai before saving it. Returns an error
-    /// message on failure, or nil on success.
-    func saveKey(_ raw: String) async -> String? {
+    // MARK: - Z.ai key
+
+    func saveZaiKey(_ raw: String) async -> String? {
         let key = ConfigStore.cleanKey(raw)
         guard ConfigStore.isPlausibleKey(key) else {
             return "That doesn't look like a valid API key."
         }
 
-        let response: QuotaResponse
+        let response: ZaiQuotaResponse
         do {
-            response = try await UsageClient.fetch(apiKey: key)
+            response = try await ZaiUsageAPI.fetch(apiKey: key)
         } catch let error as UsageError {
             return error.errorDescription
         } catch {
@@ -104,14 +218,27 @@ final class UsageStore: ObservableObject {
         }
 
         do {
-            let snapshot = try UsageClient.makeSnapshot(from: response)
+            let zai = try ZaiUsageAPI.makeSnapshot(from: response)
             apiKey = key
-            hasKey = true
             config.apiKey = key
+            var enabled = config.providerEnabled ?? [:]
+            enabled[ProviderID.zai.rawValue] = true
+            config.providerEnabled = enabled
             ConfigStore.save(config)
-            self.snapshot = snapshot
-            lastUpdated = snapshot.fetchedAt
-            errorMessage = nil
+
+            if let index = states.firstIndex(where: { $0.id == .zai }) {
+                states[index].snapshot = ProviderSnapshot(
+                    id: .zai,
+                    plan: zai.planLabel,
+                    windows: zai.windows,
+                    fetchedAt: zai.fetchedAt
+                )
+                states[index].error = nil
+                states[index].isAvailable = true
+                states[index].isEnabled = true
+                states[index].isLoading = false
+            }
+            lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
             return nil
         } catch let error as UsageError {
             return error.errorDescription
@@ -120,14 +247,36 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func removeKey() {
+    func removeZaiKey() {
         apiKey = nil
-        hasKey = false
-        snapshot = nil
-        lastUpdated = nil
-        errorMessage = nil
         config.apiKey = nil
+        var enabled = config.providerEnabled ?? [:]
+        enabled[ProviderID.zai.rawValue] = false
+        config.providerEnabled = enabled
         ConfigStore.save(config)
+
+        if let index = states.firstIndex(where: { $0.id == .zai }) {
+            states[index].snapshot = nil
+            states[index].error = nil
+            states[index].isAvailable = false
+            states[index].isEnabled = false
+        }
+        lastUpdated = states.compactMap { $0.snapshot?.fetchedAt }.max()
+    }
+
+    // MARK: - Preferences
+
+    func setProviderEnabled(_ id: ProviderID, _ enabled: Bool) {
+        guard let index = states.firstIndex(where: { $0.id == id }) else { return }
+        states[index].isEnabled = enabled
+        var providerEnabled = config.providerEnabled ?? [:]
+        providerEnabled[id.rawValue] = enabled
+        config.providerEnabled = providerEnabled
+        ConfigStore.save(config)
+
+        if enabled {
+            Task { await refresh(provider: id) }
+        }
     }
 
     func setRefreshMinutes(_ minutes: Int) {
@@ -144,7 +293,7 @@ final class UsageStore: ObservableObject {
             try LoginItem.set(enabled)
             launchAtLogin = LoginItem.isEnabled
             if enabled, SMAppService.mainApp.status == .requiresApproval {
-                return "Approve Z.ai Usage in System Settings > General > Login Items."
+                return "Approve AI Usage in System Settings > General > Login Items."
             }
             return nil
         } catch {

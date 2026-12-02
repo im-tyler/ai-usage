@@ -1,49 +1,87 @@
 import Foundation
 
-// MARK: - API models
+// MARK: - Providers
 
-struct QuotaResponse: Decodable {
-    let success: Bool?
-    let code: Int?
-    let msg: String?
-    let data: QuotaPayload?
+enum ProviderID: String, CaseIterable, Identifiable, Codable {
+    case claude
+    case codex
+    case antigravity
+    case zai
+    case grok
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        case .zai: return "Z.ai Coding Plan"
+        case .grok: return "Grok Build"
+        }
+    }
+
+    /// Tiny badge used in the menu bar when this provider is the most constrained.
+    var shortCode: String {
+        switch self {
+        case .claude: return "Cl"
+        case .codex: return "Cx"
+        case .antigravity: return "Ag"
+        case .zai: return "Z"
+        case .grok: return "Gk"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .claude: return "brain.head.profile"
+        case .codex: return "chevron.left.forwardslash.chevron.right"
+        case .antigravity: return "paperplane"
+        case .zai: return "sparkles"
+        case .grok: return "bolt"
+        }
+    }
+
+    var order: Int {
+        switch self {
+        case .claude: return 0
+        case .codex: return 1
+        case .antigravity: return 2
+        case .zai: return 3
+        case .grok: return 4
+        }
+    }
+
+    var signInHint: String {
+        switch self {
+        case .claude: return "Sign in with the claude CLI."
+        case .codex: return "Run codex login."
+        case .antigravity: return "Sign in with the agy CLI."
+        case .zai: return "Add an API key below."
+        case .grok: return "Run grok login."
+        }
+    }
+
+    var dashboardURL: URL? {
+        switch self {
+        case .claude:
+            return URL(string: "https://claude.ai/settings/usage")
+        case .zai:
+            return URL(string: "https://z.ai/manage-apikey/coding-plan/personal/usage")
+        case .codex, .antigravity, .grok:
+            return nil
+        }
+    }
 }
 
-struct QuotaPayload: Decodable {
-    let level: String?
-    let limits: [QuotaLimit]?
-}
-
-struct QuotaLimit: Decodable {
-    let type: String?
-    let rawType: String?
-    let unit: Int?
-    let number: Int?
-    let usage: Double?
-    let currentValue: Double?
-    let remaining: Double?
-    let percentage: Double?
-    let nextResetTime: Double?
-    let usageDetails: [UsageDetail]?
-}
-
-struct UsageDetail: Decodable {
-    let modelCode: String?
-    let usage: Double?
-}
-
-// MARK: - Display models
+// MARK: - Usage windows
 
 struct UsageWindow: Identifiable {
-    enum Kind: Int, Comparable {
+    enum Kind: Int {
         case session = 0
         case weekly = 1
         case monthly = 2
         case other = 3
-
-        static func < (lhs: Kind, rhs: Kind) -> Bool {
-            lhs.rawValue < rhs.rawValue
-        }
     }
 
     let id: String
@@ -52,24 +90,45 @@ struct UsageWindow: Identifiable {
     let detail: String
     let percent: Double
     let resetLabel: String?
+    let disabled: Bool
+
+    init(
+        id: String,
+        kind: Kind = .other,
+        title: String,
+        detail: String,
+        percent: Double,
+        resetLabel: String? = nil,
+        disabled: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.percent = min(100, max(0, percent))
+        self.resetLabel = resetLabel
+        self.disabled = disabled
+    }
 }
 
-struct UsageSnapshot {
-    let level: String?
+struct ProviderSnapshot: Identifiable {
+    let id: ProviderID
+    let plan: String?
     let windows: [UsageWindow]
     let fetchedAt: Date
 
-    /// The percentage shown in the menu bar. The 5-hour window is the one that
-    /// throttles day-to-day work, so prefer it and fall back to weekly.
-    var sessionPercent: Double? {
-        windows.first(where: { $0.kind == .session })?.percent
-            ?? windows.first(where: { $0.kind == .weekly })?.percent
-            ?? windows.first?.percent
+    var name: String { id.displayName }
+
+    var maxPercent: Double {
+        windows.filter { !$0.disabled }.map(\.percent).max() ?? 0
     }
 
-    var planLabel: String? {
-        guard let level, !level.isEmpty else { return nil }
-        return level.prefix(1).uppercased() + level.dropFirst()
+    /// The window worth showing at a glance: the 5-hour window when there is
+    /// one, otherwise whichever window is closest to its limit.
+    var primaryWindow: UsageWindow? {
+        let usable = windows.filter { !$0.disabled }
+        return usable.first(where: { $0.kind == .session })
+            ?? usable.max(by: { $0.percent < $1.percent })
     }
 }
 
@@ -115,6 +174,35 @@ enum QuotaFormat {
         if days > 0 { return "resets in \(days)d \(hours)h" }
         if hours > 0 { return "resets in \(hours)h \(minutes)m" }
         return "resets in \(max(1, minutes))m"
+    }
+
+    static func planLabel(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let cleaned = raw
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        guard !cleaned.isEmpty else { return nil }
+        return cleaned
+            .split(separator: " ")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+    }
+
+    static func isoDate(_ value: Any?) -> Date? {
+        guard let string = value as? String, !string.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: string) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: string)
+    }
+
+    static func epochDate(_ value: Double?) -> Date? {
+        guard let value, value > 0 else { return nil }
+        // Codex and some other APIs use seconds; Z.ai uses milliseconds.
+        return Date(timeIntervalSince1970: value > 10_000_000_000 ? value / 1_000 : value)
     }
 
     private static func trimmingZeros(_ text: String) -> String {

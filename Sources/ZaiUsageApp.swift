@@ -1,8 +1,8 @@
 import SwiftUI
 
 @main
-struct ZaiUsageApp: App {
-    @StateObject private var store = UsageStore()
+struct AIUsageApp: App {
+    @StateObject private var store = ProviderStore()
 
     var body: some Scene {
         MenuBarExtra {

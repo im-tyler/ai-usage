@@ -52,8 +52,8 @@ struct DecodeCheck {
         }
         """
 
-        let response = try JSONDecoder().decode(QuotaResponse.self, from: Data(json.utf8))
-        let snapshot = try UsageClient.makeSnapshot(from: response)
+        let response = try JSONDecoder().decode(ZaiQuotaResponse.self, from: Data(json.utf8))
+        let snapshot = try ZaiUsageAPI.makeSnapshot(from: response)
         print("plan: \(snapshot.planLabel ?? "-")")
         for window in snapshot.windows {
             print("\(window.title): \(Int(window.percent.rounded()))% - \(window.detail) - \(window.resetLabel ?? "-")")

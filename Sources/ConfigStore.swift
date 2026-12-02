@@ -3,6 +3,7 @@ import Foundation
 struct AppConfig: Codable {
     var apiKey: String?
     var refreshMinutes: Int?
+    var providerEnabled: [String: Bool]?
 }
 
 /// Persists the API key in ~/Library/Application Support/ZaiUsage/config.json

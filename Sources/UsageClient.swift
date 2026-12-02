@@ -1,5 +1,48 @@
 import Foundation
 
+// MARK: - Z.ai quota API
+
+struct ZaiQuotaResponse: Decodable {
+    let success: Bool?
+    let code: Int?
+    let msg: String?
+    let data: ZaiQuotaPayload?
+}
+
+struct ZaiQuotaPayload: Decodable {
+    let level: String?
+    let limits: [ZaiQuotaLimit]?
+}
+
+struct ZaiQuotaLimit: Decodable {
+    let type: String?
+    let rawType: String?
+    let unit: Int?
+    let number: Int?
+    let usage: Double?
+    let currentValue: Double?
+    let remaining: Double?
+    let percentage: Double?
+    let nextResetTime: Double?
+    let usageDetails: [ZaiUsageDetail]?
+}
+
+struct ZaiUsageDetail: Decodable {
+    let modelCode: String?
+    let usage: Double?
+}
+
+struct ZaiSnapshot {
+    let level: String?
+    let windows: [UsageWindow]
+    let fetchedAt: Date
+
+    var planLabel: String? {
+        guard let level, !level.isEmpty else { return nil }
+        return level.prefix(1).uppercased() + level.dropFirst()
+    }
+}
+
 enum UsageError: LocalizedError {
     case invalidKey
     case noCodingPlan(String)
@@ -29,11 +72,11 @@ enum UsageError: LocalizedError {
     }
 }
 
-enum UsageClient {
+enum ZaiUsageAPI {
     /// Undocumented endpoint used by z.ai's own coding-plan usage page.
     private static let endpoint = URL(string: "https://api.z.ai/api/monitor/usage/quota/limit")!
 
-    static func fetch(apiKey: String) async throws -> QuotaResponse {
+    static func fetch(apiKey: String) async throws -> ZaiQuotaResponse {
         do {
             return try await performRequest(apiKey: apiKey, useBearer: true)
         } catch UsageError.invalidKey {
@@ -43,13 +86,13 @@ enum UsageClient {
         }
     }
 
-    private static func performRequest(apiKey: String, useBearer: Bool) async throws -> QuotaResponse {
+    private static func performRequest(apiKey: String, useBearer: Bool) async throws -> ZaiQuotaResponse {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
         request.timeoutInterval = 20
         request.setValue(useBearer ? "Bearer \(apiKey)" : apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("ZaiUsageMenuBar/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("AIUsageMenuBar/2.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -66,13 +109,13 @@ enum UsageClient {
             throw UsageError.invalidKey
         }
         if !(200...299).contains(http.statusCode) {
-            if let decoded = try? JSONDecoder().decode(QuotaResponse.self, from: data) {
+            if let decoded = try? JSONDecoder().decode(ZaiQuotaResponse.self, from: data) {
                 throw error(from: decoded, status: http.statusCode)
             }
             throw UsageError.http(http.statusCode)
         }
 
-        guard let decoded = try? JSONDecoder().decode(QuotaResponse.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(ZaiQuotaResponse.self, from: data) else {
             throw UsageError.decoding
         }
         if decoded.success == false {
@@ -81,20 +124,20 @@ enum UsageClient {
         return decoded
     }
 
-    static func makeSnapshot(from response: QuotaResponse) throws -> UsageSnapshot {
+    static func makeSnapshot(from response: ZaiQuotaResponse) throws -> ZaiSnapshot {
         guard let payload = response.data, let limits = payload.limits, !limits.isEmpty else {
             throw UsageError.empty
         }
         let windows = limits.enumerated().compactMap { index, limit in
             makeWindow(from: limit, index: index)
         }.sorted { lhs, rhs in
-            lhs.kind == rhs.kind ? lhs.percent > rhs.percent : lhs.kind < rhs.kind
+            lhs.kind == rhs.kind ? lhs.percent > rhs.percent : lhs.kind.rawValue < rhs.kind.rawValue
         }
         guard !windows.isEmpty else { throw UsageError.empty }
-        return UsageSnapshot(level: payload.level, windows: windows, fetchedAt: Date())
+        return ZaiSnapshot(level: payload.level, windows: windows, fetchedAt: Date())
     }
 
-    private static func makeWindow(from limit: QuotaLimit, index: Int) -> UsageWindow? {
+    private static func makeWindow(from limit: ZaiQuotaLimit, index: Int) -> UsageWindow? {
         let raw = (limit.rawType ?? limit.type ?? "").uppercased()
         let isToken = raw.contains("TOKEN")
         let isTime = raw.contains("TIME") || raw.contains("MCP") || raw.contains("CALL")
@@ -146,7 +189,7 @@ enum UsageClient {
         }
 
         return UsageWindow(
-            id: "\(kind.rawValue)-\(index)",
+            id: "zai-\(kind.rawValue)-\(index)",
             kind: kind,
             title: title,
             detail: detail,
@@ -155,7 +198,7 @@ enum UsageClient {
         )
     }
 
-    private static func error(from response: QuotaResponse, status: Int) -> UsageError {
+    private static func error(from response: ZaiQuotaResponse, status: Int) -> UsageError {
         let message = (response.msg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = message.lowercased()
         if lower.contains("coding plan") || lower.contains("subscription") || lower.contains("套餐") {

@@ -1,13 +1,23 @@
-# Z.ai Usage — macOS menu bar app
+# AI Usage — macOS menu bar app
 
-A tiny native menu bar app that shows your **GLM Coding Plan** quota without
-opening the Z.ai website.
+A tiny native menu bar app that shows the quota left in the AI coding plans you
+already pay for. Each provider is optional; turn on only the ones you use.
 
-- Menu bar shows the 5-hour window percentage.
-- Popover shows the 5-hour, weekly, and monthly tool quotas with reset times.
+- Menu bar shows the provider closest to its limit, e.g. `Cx 100%`.
+- Popover lists every enabled provider, sorted by how constrained it is.
+- Windows with reset countdowns, color-coded at 60% / 85%.
 - Refreshes on a timer and whenever you open the popover.
-- Optional launch at login.
-- No dependencies, no background service, no telemetry.
+- Optional launch at login. No dependencies, no background service, no telemetry.
+
+| Provider | Source of truth | Setup |
+| --- | --- | --- |
+| Claude Code | Claude Code's OAuth session (login Keychain) | Sign in with the `claude` CLI |
+| Codex | `~/.codex/auth.json` | `codex login` |
+| Antigravity | `agy usage --json` | Sign in with the `agy` CLI |
+| Z.ai Coding Plan | Usage API with an API key | Paste a key in Settings |
+| Grok Build | `~/.grok/auth.json` | `grok login` |
+
+Providers whose CLI login is missing are left off until you connect them.
 
 ## Install
 
@@ -16,11 +26,12 @@ cd zai-menubar
 ./install.sh
 ```
 
-The app is built locally and installed to `/Applications/Z.ai Usage.app`
-(falling back to `~/Applications`). It has no Dock icon; look for the
-speedometer in the menu bar.
+The app is built locally and installed to `/Applications/AI Usage.app`
+(falling back to `~/Applications`). It has no Dock icon; look for the gauge in
+the menu bar.
 
-On first launch, paste a Z.ai API key:
+On first launch, any provider already signed in on the Mac is detected and
+enabled automatically. For Z.ai, paste an API key:
 
 1. Open the menu bar item.
 2. Click **Get an API key** (or go to
@@ -28,34 +39,30 @@ On first launch, paste a Z.ai API key:
 3. Paste the key into the app and hit **Save & check**.
 
 The key is written to
-`~/Library/Application Support/ZaiUsage/config.json` with `0600` permissions.
-The app also auto-detects keys from `ZAI_API_KEY` / `GLM_API_KEY` /
-`ZHIPUAI_API_KEY` environment variables, `~/.claude/settings.json` (only when
-`ANTHROPIC_BASE_URL` points at z.ai or bigmodel), `~/.api-zai`,
-`~/.config/zai/key.json`, and shell startup files.
+`~/Library/Application Support/ZaiUsage/config.json` with `0600` permissions,
+alongside the per-provider on/off choices.
 
 ## How it works
 
-The app calls the same private endpoint the subscription usage page uses:
+Each provider talks to the same endpoint its own CLI uses:
 
-```
-GET https://api.z.ai/api/monitor/usage/quota/limit
-Authorization: Bearer <Z.ai API key>
-Accept: application/json
-```
+- **Claude Code**: `GET https://api.anthropic.com/api/oauth/usage` with the
+  OAuth token from the `Claude Code-credentials` Keychain item and the
+  `oauth-2025-04-20` beta header. Renders the 5-hour and weekly windows
+  (including model-scoped weekly limits).
+- **Codex**: `GET https://chatgpt.com/backend-api/wham/usage` with the token and
+  account ID from `~/.codex/auth.json`. Renders the 5-hour and weekly windows.
+- **Antigravity**: runs `agy usage --json` and inverts the reported
+  `remaining_fraction` values. Renders each model group's 5-hour and weekly
+  windows.
+- **Z.ai**: `GET https://api.z.ai/api/monitor/usage/quota/limit` with a Bearer
+  API key. `TOKENS_LIMIT` `unit: 3` is the 5-hour window, `unit: 6` the weekly
+  window, and `TIME_LIMIT` the monthly tool calls.
+- **Grok Build**: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
+  with the token from `~/.grok/auth.json`.
 
-It renders `data.limits`:
-
-| API limit | UI |
-| --- | --- |
-| `TOKENS_LIMIT` with `unit: 3` | 5-hour window |
-| `TOKENS_LIMIT` with `unit: 6` | Weekly window |
-| `TIME_LIMIT` | Monthly web-search / reader calls |
-
-Menu bar percent = 5-hour window (falls back to weekly if absent).
-
-This is an undocumented endpoint, so it can change without notice; when it
-does, the app shows the error instead of crashing.
+These are undocumented endpoints, so they can change without notice; when one
+does, the app shows the error for that provider instead of crashing.
 
 ## Development
 
@@ -63,11 +70,12 @@ does, the app shows the error instead of crashing.
 ./build.sh          # build only -> build/ZaiUsage.app
 ./install.sh        # build, install, launch
 
-# Offline parser check:
+# Live check of all providers against local credentials:
 mkdir -p build
 swiftc -parse-as-library Sources/Models.swift Sources/UsageClient.swift \
-    Tools/DecodeCheck.swift -o build/decodecheck
-./build/decodecheck
+    Sources/Credentials.swift Sources/Providers.swift Sources/ConfigStore.swift \
+    Tools/ProviderCheck.swift -o build/providercheck
+./build/providercheck
 ```
 
 Requirements: macOS 13+, Xcode Command Line Tools (`swiftc`). No Xcode needed.
