@@ -91,6 +91,11 @@ final class ProviderStore: ObservableObject {
         states
             .filter { $0.isEnabled && ($0.isAvailable || $0.snapshot != nil || $0.error != nil) }
             .sorted { lhs, rhs in
+                // Z.ai is the original provider and stays pinned to the top.
+                if lhs.id == .zai || rhs.id == .zai {
+                    if lhs.id == rhs.id { return false }
+                    return lhs.id == .zai
+                }
                 let left = lhs.snapshot?.maxPercent ?? -1
                 let right = rhs.snapshot?.maxPercent ?? -1
                 if left == right { return lhs.id.order < rhs.id.order }
