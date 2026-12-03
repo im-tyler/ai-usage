@@ -5,9 +5,9 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>ZaiUsage</string>
+    <string>AIUsage</string>
     <key>CFBundleIdentifier</key>
-    <string>local.tyler.zaiusage</string>
+    <string>local.tyler.aiusage</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

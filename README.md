@@ -48,7 +48,7 @@ enabled automatically. For Z.ai, OpenCode Go, and Fylun, paste an API key:
 - Fylun: [fylun.ai/settings](https://fylun.ai/settings) → API keys
 
 Keys are written to
-`~/Library/Application Support/ZaiUsage/config.json` with `0600` permissions,
+`~/Library/Application Support/AIUsage/config.json` with `0600` permissions,
 alongside the per-provider on/off choices.
 
 ## How it works
@@ -82,7 +82,7 @@ does, the app shows the error for that provider instead of crashing.
 ## Development
 
 ```bash
-./build.sh          # build only -> build/ZaiUsage.app
+./build.sh          # build only -> build/AIUsage.app
 ./install.sh        # build, install, launch
 
 # Live check of all providers against local credentials:

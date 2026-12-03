@@ -8,14 +8,21 @@ struct AppConfig: Codable {
     var providerEnabled: [String: Bool]?
 }
 
-/// Persists the API key in ~/Library/Application Support/ZaiUsage/config.json
+/// Persists settings in ~/Library/Application Support/AIUsage/config.json
 /// with owner-only permissions, and finds keys left behind by other GLM tools.
 enum ConfigStore {
     static let directory: URL = {
         let fileManager = FileManager.default
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("ZaiUsage", isDirectory: true)
+        let new = base.appendingPathComponent("AIUsage", isDirectory: true)
+        // One-time migration from the app's original ZaiUsage name.
+        let old = base.appendingPathComponent("ZaiUsage", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: new.path),
+           FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.moveItem(at: old, to: new)
+        }
+        return new
     }()
 
     static var configURL: URL { directory.appendingPathComponent("config.json") }
@@ -41,7 +48,7 @@ enum ConfigStore {
             try data.write(to: configURL, options: .atomic)
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
         } catch {
-            NSLog("ZaiUsage: failed to save config - %@", error.localizedDescription)
+            NSLog("AIUsage: failed to save config - %@", error.localizedDescription)
         }
     }
 

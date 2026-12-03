@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="ZaiUsage"
+APP_NAME="AIUsage"
 BUILD_DIR="build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
