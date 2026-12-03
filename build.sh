@@ -22,6 +22,7 @@ swiftc \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 cp Resources/Info.plist "$APP_BUNDLE/Contents/Info.plist"
+cp Resources/Icons/*.png "$APP_BUNDLE/Contents/Resources/"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 # Ad-hoc signature; enough for a locally built personal app.

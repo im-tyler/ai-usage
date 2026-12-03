@@ -3,7 +3,9 @@
 A tiny native menu bar app that shows the quota left in the AI coding plans you
 already pay for. Each provider is optional; turn on only the ones you use.
 
-- Menu bar shows the provider closest to its limit, e.g. `Cx 100%`.
+- Menu bar shows the provider closest to its limit, e.g. `100%`.
+- Pick a specific provider for the menu bar percentage in Settings, or leave it
+  on Automatic.
 - Popover lists every enabled provider, sorted by how constrained it is.
 - Windows with reset countdowns, color-coded at 60% / 85%.
 - Refreshes on a timer and whenever you open the popover.
@@ -64,7 +66,9 @@ Each provider talks to the same endpoint its own CLI uses:
   windows.
 - **Z.ai**: `GET https://api.z.ai/api/monitor/usage/quota/limit` with a Bearer
   API key. `TOKENS_LIMIT` `unit: 3` is the 5-hour window, `unit: 6` the weekly
-  window, and `TIME_LIMIT` the monthly tool calls.
+  window, and `TIME_LIMIT` the monthly tool calls. The tool-call allowance is a
+  secondary row: it stays visible in the popover but doesn't drive the menu bar
+  percentage or the Automatic choice.
 - **Grok Build**: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
   with the token from `~/.grok/auth.json`.
 - **OpenCode Go**: `GET https://opencode.ai/inference/go/v1/usage` with a

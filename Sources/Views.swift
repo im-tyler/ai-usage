@@ -1,6 +1,46 @@
 import AppKit
 import SwiftUI
 
+// MARK: - Provider icon
+
+struct ProviderIcon: View {
+    let id: ProviderID
+    var size: CGFloat = 14
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if let image = Self.image(for: id, dark: colorScheme == .dark) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: id.symbol)
+                    .font(.system(size: size * 0.8))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private static func image(for id: ProviderID, dark: Bool) -> NSImage? {
+        if dark, let image = load("provider-\(id.rawValue)-dark") {
+            return image
+        }
+        return load("provider-\(id.rawValue)")
+    }
+
+    private static func load(_ name: String) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else {
+            return nil
+        }
+        return NSImage(contentsOf: url)
+    }
+}
+
 // MARK: - Menu bar label
 
 struct MenuBarLabel: View {
@@ -8,9 +48,13 @@ struct MenuBarLabel: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: iconName)
-            if let worst = store.worst {
-                Text("\(worst.provider.id.shortCode) \(Int(worst.window.percent.rounded()))%")
+            if let preview = previewProvider {
+                ProviderIcon(id: preview, size: 13)
+            } else {
+                Image(systemName: iconName)
+            }
+            if let usage = store.menuBarUsage {
+                Text("\(Int(usage.window.percent.rounded()))%")
                     .monospacedDigit()
             } else if store.isLoadingAny {
                 Text("...")
@@ -20,6 +64,14 @@ struct MenuBarLabel: View {
         }
         .help(helpText)
         .accessibilityLabel("AI provider usage")
+    }
+
+    private var previewProvider: ProviderID? {
+        guard let id = store.menuBarPreview,
+              let state = store.states.first(where: { $0.id == id }),
+              state.isEnabled,
+              state.snapshot != nil else { return nil }
+        return id
     }
 
     private var iconName: String {
@@ -35,7 +87,8 @@ struct MenuBarLabel: View {
             guard let snapshot = state.snapshot, snapshot.hasQuotaWindows else { return nil }
             return "\(state.id.displayName): \(Int(snapshot.maxPercent.rounded()))%"
         }
-        return summaries.isEmpty ? "AI usage" : summaries.joined(separator: " | ")
+        let prefix = store.menuBarPreview.map { "Showing \($0.displayName). " } ?? ""
+        return prefix + (summaries.isEmpty ? "AI usage" : summaries.joined(separator: " | "))
     }
 }
 
@@ -170,10 +223,7 @@ struct ProviderCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: state.id.symbol)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 14)
+                ProviderIcon(id: state.id)
                 Text(state.id.displayName)
                     .font(.system(size: 11.5, weight: .semibold))
                 if let plan = state.snapshot?.plan {
@@ -314,10 +364,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(ProviderID.allCases.filter { !$0.usesAPIKey }) { id in
                     HStack(spacing: 6) {
-                        Image(systemName: id.symbol)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 14)
+                        ProviderIcon(id: id, size: 12)
                         Text(id.displayName)
                             .font(.system(size: 10))
                         Spacer()
@@ -417,6 +464,36 @@ struct SettingsView: View {
 
                 Divider()
 
+                Text("Menu bar")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("Preview")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.menuBarPreview?.rawValue ?? "auto" },
+                        set: { raw in
+                            store.setMenuBarPreview(raw == "auto" ? nil : ProviderID(rawValue: raw))
+                        }
+                    )) {
+                        Text("Automatic").tag("auto")
+                        ForEach(store.previewChoices) { state in
+                            Text(state.id.displayName).tag(state.id.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 154)
+                }
+
+                Text("Automatic shows whichever provider is closest to its limit.")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+
                 HStack {
                     Text("Refresh every")
                         .font(.system(size: 11))
@@ -449,17 +526,16 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 1)
+            .padding(.trailing, 14)
         }
+        .padding(.trailing, -10)
         .frame(maxHeight: 510)
     }
 
     private func providerRow(_ id: ProviderID) -> some View {
         let state = store.state(for: id)
         return HStack(spacing: 6) {
-            Image(systemName: id.symbol)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 14)
+            ProviderIcon(id: id)
             VStack(alignment: .leading, spacing: 1) {
                 Text(id.displayName)
                     .font(.system(size: 10.5))

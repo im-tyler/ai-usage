@@ -30,6 +30,7 @@ final class ProviderStore: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var refreshMinutes: Int
     @Published private(set) var launchAtLogin: Bool
+    @Published private(set) var menuBarPreview: ProviderID? = nil
 
     private var config: AppConfig
     private var apiKeys: [ProviderID: String] = [:]
@@ -68,6 +69,12 @@ final class ProviderStore: ObservableObject {
         }
         config.providerEnabled = enabled
 
+        var preview = config.menuBarProvider.flatMap(ProviderID.init(rawValue:))
+        if let id = preview, enabled[id.rawValue] != true {
+            preview = nil
+            config.menuBarProvider = nil
+        }
+
         self.states = ProviderID.allCases.map { id in
             ProviderState(
                 id: id,
@@ -78,6 +85,7 @@ final class ProviderStore: ObservableObject {
                 isEnabled: enabled[id.rawValue] ?? false
             )
         }
+        self.menuBarPreview = preview
         ConfigStore.save(config)
         self.config = config
 
@@ -109,17 +117,44 @@ final class ProviderStore: ObservableObject {
             }
     }
 
+    var previewChoices: [ProviderState] {
+        states
+            .filter(\.isEnabled)
+            .sorted { lhs, rhs in
+                if lhs.id == .zai || rhs.id == .zai {
+                    if lhs.id == rhs.id { return false }
+                    return lhs.id == .zai
+                }
+                return lhs.id.order < rhs.id.order
+            }
+    }
+
     var worst: (provider: ProviderState, window: UsageWindow)? {
         var result: (ProviderState, UsageWindow)?
         for state in states where state.isEnabled {
             guard let snapshot = state.snapshot,
                   let window = snapshot.windows
-                    .filter({ !$0.disabled && !$0.isBalance })
+                    .filter({ $0.countsTowardHeadline })
                     .max(by: { $0.percent < $1.percent }) else { continue }
             if let current = result, current.1.percent >= window.percent { continue }
             result = (state, window)
         }
         return result
+    }
+
+    /// What the menu bar should show: the chosen provider when it has data,
+    /// otherwise the provider closest to its limit.
+    var menuBarUsage: (provider: ProviderState, window: UsageWindow)? {
+        if let id = menuBarPreview,
+           let state = states.first(where: { $0.id == id }),
+           state.isEnabled,
+           let snapshot = state.snapshot,
+           let window = snapshot.windows
+            .filter({ $0.countsTowardHeadline })
+            .max(by: { $0.percent < $1.percent }) {
+            return (state, window)
+        }
+        return worst
     }
 
     var isLoadingAny: Bool {
@@ -272,6 +307,11 @@ final class ProviderStore: ObservableObject {
         var enabled = config.providerEnabled ?? [:]
         enabled[id.rawValue] = false
         config.providerEnabled = enabled
+
+        if menuBarPreview == id {
+            menuBarPreview = nil
+            config.menuBarProvider = nil
+        }
         ConfigStore.save(config)
 
         if let index = states.firstIndex(where: { $0.id == id }) {
@@ -299,11 +339,25 @@ final class ProviderStore: ObservableObject {
         var providerEnabled = config.providerEnabled ?? [:]
         providerEnabled[id.rawValue] = enabled
         config.providerEnabled = providerEnabled
+
+        if !enabled, menuBarPreview == id {
+            menuBarPreview = nil
+            config.menuBarProvider = nil
+        }
         ConfigStore.save(config)
 
         if enabled {
             Task { await refresh(provider: id) }
         }
+    }
+
+    func setMenuBarPreview(_ id: ProviderID?) {
+        if let id, states.first(where: { $0.id == id })?.isEnabled != true {
+            return
+        }
+        menuBarPreview = id
+        config.menuBarProvider = id?.rawValue
+        ConfigStore.save(config)
     }
 
     func setRefreshMinutes(_ minutes: Int) {

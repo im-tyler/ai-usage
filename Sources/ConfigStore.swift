@@ -4,6 +4,7 @@ struct AppConfig: Codable {
     var apiKey: String?
     var apiKeys: [String: String]?
     var refreshMinutes: Int?
+    var menuBarProvider: String?
     var providerEnabled: [String: Bool]?
 }
 

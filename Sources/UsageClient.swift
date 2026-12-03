@@ -194,7 +194,8 @@ enum ZaiUsageAPI {
             title: title,
             detail: detail,
             percent: percent,
-            resetLabel: resetLabel
+            resetLabel: resetLabel,
+            isSecondary: !isToken
         )
     }
 

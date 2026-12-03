@@ -25,19 +25,6 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Tiny badge used in the menu bar when this provider is the most constrained.
-    var shortCode: String {
-        switch self {
-        case .claude: return "Cl"
-        case .codex: return "Cx"
-        case .antigravity: return "Ag"
-        case .zai: return "Z"
-        case .grok: return "Gk"
-        case .opencode: return "Oc"
-        case .fylun: return "Fy"
-        }
-    }
-
     var symbol: String {
         switch self {
         case .claude: return "brain.head.profile"
@@ -135,6 +122,9 @@ struct UsageWindow: Identifiable {
     /// A wallet balance is useful to show but isn't a quota, so it gets no bar
     /// and never wins the "most constrained" menu bar badge.
     let isBalance: Bool
+    /// A secondary allowance, such as Z.ai's monthly tool calls. It still gets
+    /// a bar in the popover but doesn't drive the menu bar percentage.
+    let isSecondary: Bool
 
     init(
         id: String,
@@ -144,7 +134,8 @@ struct UsageWindow: Identifiable {
         percent: Double,
         resetLabel: String? = nil,
         disabled: Bool = false,
-        isBalance: Bool = false
+        isBalance: Bool = false,
+        isSecondary: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -154,6 +145,12 @@ struct UsageWindow: Identifiable {
         self.resetLabel = resetLabel
         self.disabled = disabled
         self.isBalance = isBalance
+        self.isSecondary = isSecondary
+    }
+
+    /// Whether this window should drive the menu bar percentage and sorting.
+    var countsTowardHeadline: Bool {
+        !disabled && !isBalance && !isSecondary
     }
 }
 
@@ -166,17 +163,17 @@ struct ProviderSnapshot: Identifiable {
     var name: String { id.displayName }
 
     var maxPercent: Double {
-        windows.filter { !$0.disabled && !$0.isBalance }.map(\.percent).max() ?? 0
+        windows.filter { $0.countsTowardHeadline }.map(\.percent).max() ?? 0
     }
 
     var hasQuotaWindows: Bool {
-        windows.contains { !$0.disabled && !$0.isBalance }
+        windows.contains { $0.countsTowardHeadline }
     }
 
     /// The window worth showing at a glance: the 5-hour window when there is
     /// one, otherwise whichever window is closest to its limit.
     var primaryWindow: UsageWindow? {
-        let usable = windows.filter { !$0.disabled && !$0.isBalance }
+        let usable = windows.filter { $0.countsTowardHeadline }
         return usable.first(where: { $0.kind == .session })
             ?? usable.max(by: { $0.percent < $1.percent })
     }
