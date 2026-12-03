@@ -4,40 +4,73 @@ import SwiftUI
 // MARK: - Provider icon
 
 struct ProviderIcon: View {
+    enum Variant {
+        /// Full-color brand mark, for the popover.
+        case full
+        /// Alpha-only mark that the system tints; correct for the menu bar.
+        case mono
+    }
+
     let id: ProviderID
     var size: CGFloat = 14
+    var variant: Variant = .full
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
-            if let image = Self.image(for: id, dark: colorScheme == .dark) {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                Image(systemName: id.symbol)
-                    .font(.system(size: size * 0.8))
-                    .foregroundStyle(.secondary)
+            switch variant {
+            case .full:
+                if let image = Self.fullImage(for: id, dark: colorScheme == .dark) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    fallbackSymbol
+                }
+            case .mono:
+                // The status item ignores layout frames, so the mono image
+                // carries its own point size instead of being resized.
+                if let image = Self.monoImage(for: id, size: size) {
+                    Image(nsImage: image)
+                } else {
+                    fallbackSymbol
+                }
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
-    private static func image(for id: ProviderID, dark: Bool) -> NSImage? {
+    private var fallbackSymbol: some View {
+        Image(systemName: id.symbol)
+            .font(.system(size: size * 0.8))
+            .foregroundStyle(.secondary)
+    }
+
+    private static func fullImage(for id: ProviderID, dark: Bool) -> NSImage? {
         if dark, let image = load("provider-\(id.rawValue)-dark") {
             return image
         }
         return load("provider-\(id.rawValue)")
     }
 
-    private static func load(_ name: String) -> NSImage? {
+    private static func monoImage(for id: ProviderID, size: CGFloat) -> NSImage? {
+        guard let image = load("provider-\(id.rawValue)-mono", template: true) else {
+            return nil
+        }
+        image.size = NSSize(width: size, height: size)
+        return image
+    }
+
+    private static func load(_ name: String, template: Bool = false) -> NSImage? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "png") else {
             return nil
         }
-        return NSImage(contentsOf: url)
+        let image = NSImage(contentsOf: url)
+        image?.isTemplate = template
+        return image
     }
 }
 
@@ -49,7 +82,7 @@ struct MenuBarLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             if let preview = previewProvider {
-                ProviderIcon(id: preview, size: 13)
+                ProviderIcon(id: preview, size: 13, variant: .mono)
             } else {
                 Image(systemName: iconName)
             }
