@@ -206,7 +206,9 @@ enum ZaiUsageAPI {
             return .noCodingPlan(message)
         }
         if lower.contains("auth") || lower.contains("token") || lower.contains("api key")
-            || lower.contains("login") || lower.contains("permission") || lower.contains("forbidden") {
+            || lower.contains("login") || lower.contains("permission") || lower.contains("forbidden")
+            // Z.ai sometimes answers in Chinese, e.g. "身份验证失败。" (authentication failed).
+            || ["身份验证", "认证", "鉴权", "令牌", "未授权", "无权限", "登录"].contains(where: message.contains) {
             return .invalidKey
         }
         if !message.isEmpty { return .apiMessage(message) }
