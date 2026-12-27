@@ -93,6 +93,14 @@ swiftc -parse-as-library Sources/Models.swift Sources/UsageClient.swift \
 ./build/providercheck
 ```
 
+The app icon is checked in as `Resources/AppIcon.icns`. To change it, edit
+`Tools/make-icon.swift` and regenerate it:
+
+```bash
+mkdir -p build
+swiftc Tools/make-icon.swift -o build/make-icon && ./build/make-icon
+```
+
 Requirements: macOS 13+, Xcode Command Line Tools (`swiftc`). No Xcode needed.
 
 ## Uninstall
