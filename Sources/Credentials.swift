@@ -114,11 +114,22 @@ enum JSON {
 // MARK: - Process runner
 
 enum ProcessRunner {
-    static func run(
+    struct Output {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+        /// The process was still running at the deadline and had to be
+        /// terminated. Whatever it printed before that is still returned.
+        let timedOut: Bool
+    }
+
+    /// Runs a command, reading its output for as long as the process runs.
+    static func runCollecting(
         _ executable: String,
         _ arguments: [String],
-        timeout: TimeInterval = 20
-    ) async throws -> (status: Int32, stdout: String, stderr: String) {
+        timeout: TimeInterval = 20,
+        terminateGrace: TimeInterval = 5
+    ) async throws -> Output {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
@@ -162,31 +173,126 @@ enum ProcessRunner {
                     return
                 }
 
+                // Read the pipes while the process runs. A pipe blocks its
+                // writer once its buffer is full, and macOS sizes that buffer
+                // dynamically, so a child whose output is only read after it
+                // exits can sit in write() forever. agy has been caught exactly
+                // there, 512 bytes into a 2 KB usage report.
+                let collector = PipeCollector(isRunning: { process.isRunning })
+                collector.drain(stdoutPipe.fileHandleForReading, stderr: stderrPipe.fileHandleForReading)
+
                 let deadline = Date().addingTimeInterval(timeout)
                 while process.isRunning && Date() < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }
 
+                var timedOut = false
                 if process.isRunning {
+                    timedOut = true
                     process.terminate()
-                    process.waitUntilExit()
-                    continuation.resume(
-                        throwing: ProviderError.command(
-                            "\(URL(fileURLWithPath: executable).lastPathComponent) timed out."
-                        )
-                    )
-                    return
+                    // SIGTERM is only a request. agy has logged "shutting down"
+                    // and then stayed alive for hours, so give it a moment and
+                    // fall back to SIGKILL, which cannot be deferred.
+                    let grace = Date().addingTimeInterval(terminateGrace)
+                    while process.isRunning && Date() < grace {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if process.isRunning {
+                        kill(process.processIdentifier, SIGKILL)
+                    }
                 }
+                process.waitUntilExit()
+                collector.finish()
 
-                let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-                let stderr = String(data: stderrData, encoding: .utf8) ?? ""
                 continuation.resume(
-                    returning: (process.terminationStatus, stdout, stderr)
+                    returning: Output(
+                        status: process.terminationStatus,
+                        stdout: collector.stdout,
+                        stderr: collector.stderr,
+                        timedOut: timedOut
+                    )
                 )
             }
         }
+    }
+
+    /// Like `runCollecting`, but a timeout is reported as an error and the
+    /// partial output is dropped.
+    static func run(
+        _ executable: String,
+        _ arguments: [String],
+        timeout: TimeInterval = 20
+    ) async throws -> (status: Int32, stdout: String, stderr: String) {
+        let output = try await runCollecting(executable, arguments, timeout: timeout)
+        guard !output.timedOut else {
+            throw ProviderError.command(
+                "\(URL(fileURLWithPath: executable).lastPathComponent) timed out."
+            )
+        }
+        return (output.status, output.stdout, output.stderr)
+    }
+}
+
+/// Reads a child's stdout and stderr on a background thread, so the child can
+/// never block on a full pipe. `finish()` joins that thread; call it once the
+/// process has exited.
+private final class PipeCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stdoutData = Data()
+    private var stderrData = Data()
+    private let group = DispatchGroup()
+    private let isRunning: () -> Bool
+
+    init(isRunning: @escaping () -> Bool) {
+        self.isRunning = isRunning
+    }
+
+    var stdout: String {
+        lock.lock(); defer { lock.unlock() }
+        return String(data: stdoutData, encoding: .utf8) ?? ""
+    }
+
+    var stderr: String {
+        lock.lock(); defer { lock.unlock() }
+        return String(data: stderrData, encoding: .utf8) ?? ""
+    }
+
+    func drain(_ stdout: FileHandle, stderr: FileHandle) {
+        group.enter()
+        DispatchQueue.global(qos: .utility).async { [self] in
+            defer { group.leave() }
+            // A process that has exited can still have unread bytes in its
+            // pipes, so only stop once it is gone and both pipes are empty.
+            var idlePolls = 0
+            while idlePolls < 3 {
+                let count = take(stdout, isStdout: true) + take(stderr, isStdout: false)
+                idlePolls = count > 0 || isRunning() ? 0 : idlePolls + 1
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+    }
+
+    func finish() {
+        group.wait()
+    }
+
+    /// Reads whatever is waiting in the pipe. Returns 0 when nothing is, so
+    /// this never blocks on a live process.
+    private func take(_ handle: FileHandle, isStdout: Bool) -> Int {
+        // FIONREAD (_IOR('f', 127, int)) isn't imported into Swift.
+        var waiting: Int32 = 0
+        guard ioctl(handle.fileDescriptor, 0x4004_667F, &waiting) == 0, waiting > 0,
+              let chunk = try? handle.read(upToCount: Int(waiting)), !chunk.isEmpty else {
+            return 0
+        }
+        lock.lock()
+        if isStdout {
+            stdoutData.append(chunk)
+        } else {
+            stderrData.append(chunk)
+        }
+        lock.unlock()
+        return chunk.count
     }
 }
 

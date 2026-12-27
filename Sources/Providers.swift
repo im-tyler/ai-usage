@@ -449,7 +449,17 @@ enum ProviderFetcher {
             throw ProviderError.notConfigured("The Antigravity CLI (agy) isn't installed. Sign in with agy first.")
         }
 
-        let result = try await ProcessRunner.run(agy, ["usage", "--json"], timeout: 30)
+        let result = try await ProcessRunner.runCollecting(agy, ["usage", "--json"], timeout: 30)
+
+        // agy has been seen printing a complete report and then not exiting.
+        // When it ran out of time, a report it did print is still worth showing.
+        if result.timedOut {
+            if let snapshot = try? antigravitySnapshot(result.stdout) {
+                return snapshot
+            }
+            throw ProviderError.command("agy usage timed out.")
+        }
+
         guard result.status == 0 else {
             let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             throw ProviderError.command(
@@ -457,7 +467,12 @@ enum ProviderFetcher {
             )
         }
 
-        guard let data = result.stdout.data(using: .utf8),
+        return try antigravitySnapshot(result.stdout)
+    }
+
+    /// Parses the output of `agy usage --json`.
+    private static func antigravitySnapshot(_ output: String) throws -> ProviderSnapshot {
+        guard let data = output.data(using: .utf8),
               let root = JSON.object(data),
               let command = JSON.dictionary(root["command"]),
               let payload = JSON.dictionary(command["data"]),
