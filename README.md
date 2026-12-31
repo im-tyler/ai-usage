@@ -26,7 +26,8 @@ Providers whose CLI login is missing are left off until you connect them.
 ## Install
 
 ```bash
-cd zai-menubar
+git clone https://github.com/im-tyler/ai-usage.git
+cd ai-usage
 ./install.sh
 ```
 
